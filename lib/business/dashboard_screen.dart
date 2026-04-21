@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../design/business/business_design.dart';
 import 'add_promo_screen.dart';
+import '../client/live_stream_screen.dart';
 
 class DashboardScreen extends StatelessWidget {
   final String businessId;
@@ -47,7 +48,7 @@ class DashboardScreen extends StatelessWidget {
                       const SizedBox(height: 32),
 
                       /// ── QUICK ACTIONS ────────────────────────────────────────
-                      _buildQuickActions(context),
+                      _buildQuickActions(context, businessName),
                       const SizedBox(height: 36),
 
                       /// ── STATS OVERVIEW ───────────────────────────────────────
@@ -163,7 +164,7 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildQuickActions(BuildContext context) {
+  Widget _buildQuickActions(BuildContext context, String businessName) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -180,8 +181,15 @@ class DashboardScreen extends StatelessWidget {
           label: "Go Live",
           color: Colors.redAccent,
           onTap: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text("Live broadcasting coming soon!")),
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => LiveStreamScreen(
+                  channelName: "live_$businessId",
+                  isBroadcaster: true,
+                  merchantName: businessName,
+                ),
+              ),
             );
           },
         ),

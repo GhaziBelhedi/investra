@@ -2,12 +2,17 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../design/client/client_design.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_tile_provider.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'promo_detail_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'profile_screen.dart';
+import 'favorites_screen.dart';
+import 'chatbot_screen.dart';
+import 'alerts_screen.dart';
+import 'live_stream_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   @override
@@ -19,6 +24,7 @@ Map<String, String> favorites = {};
 class _HomeScreenState extends State<HomeScreen> {
   int selectedCategory = 0;
   Map? selectedPromo;
+  Set<String> activeLiveMerchantIds = {};
 
   List<String> categories = ['Tous'];
   String searchQuery = '';
@@ -39,7 +45,7 @@ class _HomeScreenState extends State<HomeScreen> {
     loadFavorites();
     loadCategories();
     getLocation();
-    loadEntreprises();
+    loadPromosOnMap();
   }
 
   void _loadUserData() async {
@@ -93,8 +99,23 @@ class _HomeScreenState extends State<HomeScreen> {
       final pos = await Geolocator.getCurrentPosition();
       setState(() => center = LatLng(pos.latitude, pos.longitude));
       loadAI();
-      loadEntreprises();
+      loadPromosOnMap();
+      listenToLives();
     }
+  }
+
+  void listenToLives() {
+    FirebaseFirestore.instance
+        .collection('live_chats')
+        .where('status', isEqualTo: 'active')
+        .snapshots()
+        .listen((snapshot) {
+      if (!mounted) return;
+      setState(() {
+        activeLiveMerchantIds = snapshot.docs.map((doc) => doc.id.replaceFirst('live_', '')).toSet();
+      });
+      loadPromosOnMap();
+    });
   }
 
   void loadCategories() async {
@@ -119,24 +140,30 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  void loadEntreprises() async {
+  void loadPromosOnMap() async {
     final snapshot = await FirebaseFirestore.instance
-        .collection('users')
-        .where('role', isEqualTo: 'entreprise')
-        .where('status', isEqualTo: 'active')
+        .collection('promos')
+        .where('status', isEqualTo: 'approved')
         .get();
 
     List<Marker> markers = [];
 
     for (var doc in snapshot.docs) {
       final data = doc.data();
+      data['id'] = doc.id;
+      
       if (data['lat'] == null || data['lng'] == null) continue;
+      
+      // Filter by Category
       if (selectedCategory != 0 &&
-          data['cat'] != categories[selectedCategory]) continue;
-      if (searchQuery.isNotEmpty &&
-          !(data['commerceName'] ?? '')
-              .toLowerCase()
-              .contains(searchQuery.toLowerCase())) continue;
+          data['category'] != categories[selectedCategory]) continue;
+          
+      // Filter by Search Query
+      if (searchQuery.isNotEmpty) {
+        bool matches = (data['title'] ?? '').toLowerCase().contains(searchQuery.toLowerCase()) ||
+                      (data['description'] ?? '').toLowerCase().contains(searchQuery.toLowerCase());
+        if (!matches) continue;
+      }
 
       LatLng point = LatLng(
         (data['lat'] as num).toDouble(),
@@ -150,6 +177,8 @@ class _HomeScreenState extends State<HomeScreen> {
         point.longitude,
       );
 
+      data['distance'] = (distance / 1000).toStringAsFixed(1);
+
       markers.add(
         Marker(
           point: point,
@@ -158,16 +187,13 @@ class _HomeScreenState extends State<HomeScreen> {
           child: GestureDetector(
             onTap: () {
               setState(() {
-                selectedPromo = {
-                  'name': data['commerceName'],
-                  'desc': data['cat'],
-                  'lat': point.latitude,
-                  'lng': point.longitude,
-                  'distance': (distance / 1000).toStringAsFixed(2),
-                };
+                selectedPromo = data;
               });
             },
-            child: _AnimatedMarker(icon: getIconByCategory(data['cat'])),
+            child: _AnimatedMarker(
+              icon: getIconByCategory(data['category']),
+              isLive: activeLiveMerchantIds.contains(data['businessId']),
+            ),
           ),
         ),
       );
@@ -238,12 +264,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return GestureDetector(
       onTap: () {
         setState(() => currentIndex = index);
-        if (index == 4) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => ProfileScreen()),
-          );
-        }
       },
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -280,7 +300,189 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: ClientDesign.primaryFaint,
-      body: SafeArea(
+      body: IndexedStack(
+        index: currentIndex,
+        children: [
+          _buildHomeView(),
+          _buildLivesView(),
+          FavoritesScreen(),
+          ChatbotScreen(),
+          AlertsScreen(),
+          ProfileScreen(),
+        ],
+      ),
+      bottomNavigationBar: Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        height: 72,
+        decoration: BoxDecoration(
+          color: ClientDesign.white,
+          borderRadius: BorderRadius.circular(30),
+          boxShadow: [
+            BoxShadow(
+              color: ClientDesign.primary.withOpacity(0.15),
+              blurRadius: 25,
+              offset: const Offset(0, 8),
+            )
+          ],
+          border: Border.all(color: ClientDesign.border.withOpacity(0.5)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            navItem(Icons.home_rounded, 'Accueil', 0, context),
+            navItem(Icons.live_tv_rounded, 'Lives', 1, context),
+            navItem(Icons.favorite_rounded, 'Favoris', 2, context),
+            navItem(Icons.smart_toy_rounded, 'IA', 3, context),
+            navItem(Icons.notifications_rounded, 'Alertes', 4, context),
+            navItem(Icons.person_rounded, 'Profil', 5, context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLivesView() {
+    return SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(20.0),
+            child: Text(
+              "Diffusions en Direct",
+              style: TextStyle(
+                color: ClientDesign.textDark,
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot>(
+              stream: FirebaseFirestore.instance
+                  .collection('live_chats')
+                  .where('status', isEqualTo: 'active')
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                  return Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.videocam_off_rounded, size: 64, color: ClientDesign.textMuted.withOpacity(0.5)),
+                        const SizedBox(height: 16),
+                        Text("Aucun live en cours", style: TextStyle(color: ClientDesign.textMuted)),
+                      ],
+                    ),
+                  );
+                }
+
+                final docs = snapshot.data!.docs;
+                return ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  itemCount: docs.length,
+                  itemBuilder: (context, i) {
+                    final data = docs[i].data() as Map<String, dynamic>;
+                    final String merchantName = data['merchantName'] ?? "Commerce";
+                    final String channelId = docs[i].id;
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.05),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          )
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Stack(
+                            children: [
+                              CircleAvatar(
+                                radius: 30,
+                                backgroundColor: ClientDesign.primary.withOpacity(0.1),
+                                child: Icon(Icons.store, color: ClientDesign.primary, size: 30),
+                              ),
+                              Positioned(
+                                bottom: 0,
+                                right: 0,
+                                child: Container(
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: const BoxDecoration(
+                                    color: Colors.red,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.videocam, color: Colors.white, size: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  merchantName,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Text("EN DIRECT", style: TextStyle(color: Colors.red, fontSize: 10, fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          ElevatedButton(
+                            onPressed: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => LiveStreamScreen(
+                                  channelName: channelId,
+                                  isBroadcaster: false,
+                                  merchantName: merchantName,
+                                ),
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.red,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            child: const Text("Rejoindre"),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHomeView() {
+    return SafeArea(
         child: ListView(
           padding: EdgeInsets.symmetric(horizontal: 20),
           children: [
@@ -344,7 +546,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: TextField(
                 onChanged: (v) {
                   setState(() => searchQuery = v);
-                  loadEntreprises();
+                  loadPromosOnMap();
                 },
                 decoration: InputDecoration(
                   hintText: 'Rechercher un commerce...',
@@ -370,7 +572,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       selected: isSel,
                       onSelected: (s) {
                         setState(() => selectedCategory = i);
-                        loadEntreprises();
+                        loadPromosOnMap();
                       },
                       labelStyle: TextStyle(
                         color: isSel ? ClientDesign.white : ClientDesign.textDark,
@@ -411,6 +613,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           TileLayer(
                             urlTemplate:
                                 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                            tileProvider: CancellableNetworkTileProvider(),
+                            userAgentPackageName: 'com.investra.app',
                           ),
                           MarkerLayer(
                             markers: [
@@ -456,43 +660,113 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  selectedPromo!['name'],
-                                  style: TextStyle(
-                                    color: ClientDesign.textDark,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 14,
-                                  ),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        selectedPromo!['title'] ?? 'Promotion',
+                                        style: TextStyle(
+                                          color: ClientDesign.textDark,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 15,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: () => toggleFavorite(selectedPromo!['id'], selectedPromo!['category'] ?? 'promo'),
+                                      child: Icon(
+                                        favorites.containsKey(selectedPromo!['id'])
+                                            ? Icons.favorite
+                                            : Icons.favorite_border,
+                                        color: Colors.red,
+                                        size: 20,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                SizedBox(height: 3),
+                                SizedBox(height: 2),
                                 Text(
-                                  selectedPromo!['desc'] ?? '',
+                                  selectedPromo!['commerceName'] ?? selectedPromo!['category'] ?? '',
                                   style: TextStyle(
-                                      color: ClientDesign.textMuted, fontSize: 12),
+                                      color: ClientDesign.textMuted, fontSize: 13),
                                 ),
-                                SizedBox(height: 3),
+                                SizedBox(height: 4),
                                 Row(
                                   children: [
                                     Icon(Icons.location_on,
-                                        size: 12, color: ClientDesign.primary),
-                                    SizedBox(width: 3),
+                                        size: 14, color: ClientDesign.primary),
+                                    SizedBox(width: 4),
                                     Text(
                                       "${selectedPromo!['distance']} km",
                                       style: TextStyle(
                                           color: ClientDesign.primary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                    Spacer(),
+                                    Container(
+                                      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: ClientDesign.primaryLight,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        "-${selectedPromo!['discount']}%",
+                                        style: TextStyle(
+                                          color: ClientDesign.primary,
+                                          fontWeight: FontWeight.bold,
                                           fontSize: 12,
-                                          fontWeight: FontWeight.w500),
+                                        ),
+                                      ),
                                     ),
                                   ],
                                 ),
-                                SizedBox(height: 10),
+                                SizedBox(height: 12),
+                                if (activeLiveMerchantIds
+                                    .contains(selectedPromo!['businessId'])) ...[
+                                  ElevatedButton.icon(
+                                    onPressed: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => LiveStreamScreen(
+                                          channelName:
+                                              "live_${selectedPromo!['businessId']}",
+                                          isBroadcaster: false,
+                                          merchantName:
+                                              selectedPromo!['businessName'] ??
+                                                  "Commerce",
+                                        ),
+                                      ),
+                                    ),
+                                    icon: Icon(Icons.live_tv, size: 16),
+                                    label: Text("VOIR LE DIRECT",
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w800)),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.red,
+                                      foregroundColor: Colors.white,
+                                      minimumSize: Size(double.infinity, 40),
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10)),
+                                      elevation: 0,
+                                    ),
+                                  ),
+                                  SizedBox(height: 8),
+                                ],
                                 Row(
                                   children: [
                                     Expanded(
                                       child: ElevatedButton(
-                                        onPressed: () => openMap(
-                                          selectedPromo!['lat'],
-                                          selectedPromo!['lng'],
+                                        onPressed: () => Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                              builder: (_) => PromoDetailScreen(
+                                                  promo: selectedPromo!)),
                                         ),
                                         style: ElevatedButton.styleFrom(
                                           backgroundColor: ClientDesign.primary,
@@ -503,39 +777,33 @@ class _HomeScreenState extends State<HomeScreen> {
                                                 BorderRadius.circular(12),
                                           ),
                                           padding: EdgeInsets.symmetric(
-                                              vertical: 10),
+                                              vertical: 12),
                                         ),
-                                        child: Text('Aller',
-                                            style:
-                                                TextStyle(fontSize: 13)),
+                                        child: Text('Voir Détails',
+                                            style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.bold)),
                                       ),
                                     ),
-                                    SizedBox(width: 10),
-                                    Container(
-                                      width: 40,
-                                      height: 40,
-                                      decoration: BoxDecoration(
-                                        color: Colors.red.shade50,
-                                        borderRadius:
-                                            BorderRadius.circular(12),
-                                        border: Border.all(
-                                            color: Colors.red.shade100),
+                                    SizedBox(width: 8),
+                                    OutlinedButton(
+                                      onPressed: () => openMap(
+                                        selectedPromo!['lat'],
+                                        selectedPromo!['lng'],
                                       ),
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () => toggleFavorite(
-                                          selectedPromo!['name'],
-                                          'entreprise',
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: ClientDesign.primary,
+                                        side: BorderSide(
+                                            color: ClientDesign.primary),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
                                         ),
-                                        icon: Icon(
-                                          favorites.containsKey(
-                                                  selectedPromo!['name'])
-                                              ? Icons.favorite
-                                              : Icons.favorite_border,
-                                          color: Colors.red,
-                                          size: 18,
-                                        ),
+                                        padding: EdgeInsets.symmetric(
+                                            vertical: 12, horizontal: 16),
                                       ),
+                                      child:
+                                          Icon(Icons.directions_rounded, size: 20),
                                     ),
                                   ],
                                 ),
@@ -563,34 +831,7 @@ class _HomeScreenState extends State<HomeScreen> {
             SizedBox(height: 80),
           ],
         ),
-      ),
-      bottomNavigationBar: Container(
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        height: 72,
-        decoration: BoxDecoration(
-          color: ClientDesign.white,
-          borderRadius: BorderRadius.circular(30),
-          boxShadow: [
-            BoxShadow(
-              color: ClientDesign.primary.withOpacity(0.15),
-              blurRadius: 25,
-              offset: const Offset(0, 8),
-            )
-          ],
-          border: Border.all(color: ClientDesign.border.withOpacity(0.5)),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            navItem(Icons.home_rounded, 'Accueil', 0, context),
-            navItem(Icons.favorite_rounded, 'Favoris', 1, context),
-            navItem(Icons.smart_toy_rounded, 'IA', 2, context),
-            navItem(Icons.notifications_rounded, 'Alertes', 3, context),
-            navItem(Icons.person_rounded, 'Profil', 4, context),
-          ],
-        ),
-      ),
-    );
+      );
   }
 
   Widget buildPromosList() {
@@ -641,10 +882,13 @@ class _HomeScreenState extends State<HomeScreen> {
           children: promos.map((p) {
             final bannerColor = _categoryColor(p['category']);
             return GestureDetector(
-              onTap: () => Navigator.push(
-                context, 
-                MaterialPageRoute(builder: (_) => PromoDetailScreen(promo: p))
-              ),
+              onTap: () async {
+                await Navigator.push(
+                  context, 
+                  MaterialPageRoute(builder: (_) => PromoDetailScreen(promo: p))
+                );
+                loadFavorites();
+              },
               child: Container(
                 margin: EdgeInsets.only(bottom: 20),
                 decoration: BoxDecoration(
@@ -695,6 +939,33 @@ class _HomeScreenState extends State<HomeScreen> {
                                     color: ClientDesign.white,
                                     fontWeight: FontWeight.w800,
                                     fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              top: 16,
+                              left: 16,
+                              child: GestureDetector(
+                                onTap: () => toggleFavorite(p['id'], p['category'] ?? 'promo'),
+                                child: Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: ClientDesign.white.withOpacity(0.9),
+                                    shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withOpacity(0.1),
+                                        blurRadius: 8,
+                                      )
+                                    ],
+                                  ),
+                                  child: Icon(
+                                    favorites.containsKey(p['id'])
+                                        ? Icons.favorite
+                                        : Icons.favorite_border,
+                                    color: Colors.red,
+                                    size: 18,
                                   ),
                                 ),
                               ),
@@ -776,6 +1047,105 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildLiveSection() {
+    final List<Map<String, String>> liveMerchants = [
+      {"name": "Zara", "id": "zara_live", "color": "0xFF000000"},
+      {"name": "Nike", "id": "nike_live", "color": "0xFFE11D48"},
+      {"name": "Café Joy", "id": "cafe_live", "color": "0xFFF59E0B"},
+      {"name": "Tech Hub", "id": "tech_live", "color": "0xFF2563EB"},
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text(
+              'En Direct',
+              style: TextStyle(
+                color: ClientDesign.textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.red,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: const Text(
+                'LIVE',
+                style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 90,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            itemCount: liveMerchants.length,
+            itemBuilder: (context, i) {
+              final merchant = liveMerchants[i];
+              return GestureDetector(
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => LiveStreamScreen(
+                      channelName: merchant['id']!,
+                      isBroadcaster: false,
+                      merchantName: merchant['name']!,
+                    ),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFFF6B6B), Color(0xFFFF8E53)],
+                          ),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: const BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                          ),
+                          child: CircleAvatar(
+                            radius: 28,
+                            backgroundColor: Color(int.parse(merchant['color']!)),
+                            child: Text(
+                              merchant['name']![0],
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        merchant['name']!,
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: ClientDesign.textDark),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
   Color _categoryColor(String? cat) {
     switch ((cat ?? '').toLowerCase()) {
       case 'food':
@@ -821,7 +1191,8 @@ class _Tag extends StatelessWidget {
 
 class _AnimatedMarker extends StatefulWidget {
   final IconData icon;
-  const _AnimatedMarker({required this.icon});
+  final bool isLive;
+  const _AnimatedMarker({required this.icon, this.isLive = false});
 
   @override
   State<_AnimatedMarker> createState() => _AnimatedMarkerState();
@@ -851,44 +1222,75 @@ class _AnimatedMarkerState extends State<_AnimatedMarker>
     return AnimatedBuilder(
       animation: controller,
       builder: (_, child) {
-        return Transform.scale(
-          scale: 1 + controller.value * 0.25,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: ClientDesign.primary,
-                  border: Border.all(color: ClientDesign.white, width: 2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: ClientDesign.primary.withOpacity(
-                          0.35 + controller.value * 0.25),
-                      blurRadius: 12,
-                      spreadRadius: 2,
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Transform.scale(
+              scale: 1 + controller.value * 0.25,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: ClientDesign.primary,
+                      border: Border.all(color: ClientDesign.white, width: 2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: ClientDesign.primary.withOpacity(
+                              0.35 + controller.value * 0.25),
+                          blurRadius: 12,
+                          spreadRadius: 2,
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                child: Icon(widget.icon, color: ClientDesign.white, size: 18),
+                    child: Icon(widget.icon, color: ClientDesign.white, size: 18),
+                  ),
+                  Container(
+                    width: 0,
+                    height: 0,
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(
+                            width: 5, color: Colors.transparent),
+                        right: BorderSide(
+                            width: 5, color: Colors.transparent),
+                        top: BorderSide(width: 7, color: ClientDesign.primary),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              Container(
-                width: 0,
-                height: 0,
-                decoration: BoxDecoration(
-                  border: Border(
-                    left: BorderSide(
-                        width: 5, color: Colors.transparent),
-                    right: BorderSide(
-                        width: 5, color: Colors.transparent),
-                    top: BorderSide(width: 7, color: ClientDesign.primary),
+            ),
+            if (widget.isLive)
+              Positioned(
+                top: -8,
+                right: -10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.red,
+                    borderRadius: BorderRadius.circular(4),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.2),
+                        blurRadius: 4,
+                      )
+                    ],
+                  ),
+                  child: const Text(
+                    'LIVE',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 8,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
               ),
-            ],
-          ),
+          ],
         );
       },
     );

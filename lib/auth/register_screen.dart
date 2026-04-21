@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_tile_provider.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -310,6 +311,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       print(e);
     }
 
+    if (!mounted) return;
     setState(() => isLoading = false);
   }
 
@@ -434,6 +436,7 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
 
       final pos = await Geolocator.getCurrentPosition();
 
+      if (!mounted) return;
       setState(() {
         position = LatLng(pos.latitude, pos.longitude);
       });
@@ -465,6 +468,8 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
               TileLayer(
                 urlTemplate:
                     "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                tileProvider: CancellableNetworkTileProvider(),
+                userAgentPackageName: 'com.investra.app',
               ),
             ],
           ),
